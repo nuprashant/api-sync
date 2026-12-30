@@ -1,0 +1,31 @@
+[project]
+name = "api-sync"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Prashant", email = "55926320+nuprashant@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "gspread>=6.2.1",
+    "python-dotenv>=1.2.5",
+    "requests>=2.34.2",
+]
+
+[project.scripts]
+api-sync = "api_sync:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "responses>=0.26.3",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
