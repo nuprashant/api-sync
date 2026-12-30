@@ -1,5 +1,6 @@
 """Copy comments from the source API into the Comments tab of a Google Sheet."""
 
+import argparse
 import logging
 import os
 import sys
@@ -10,10 +11,23 @@ import gspread
 import requests
 from dotenv import load_dotenv
 
+from classify import classify, tokens_used
+
 BASE_DIR = Path(__file__).resolve().parent
+ANTHROPIC_ENV = Path("~/.config/clickahead/anthropic.env").expanduser()
 REQUIRED_SETTINGS = ("SOURCE_URL", "SOURCE_API_KEY", "GOOGLE_SA_KEY_PATH", "SHEET_ID")
 TAB_NAME = "Comments"
-HEADER = ["id", "body", "likes", "username"]
+HEADER = [
+    "id",
+    "body",
+    "likes",
+    "username",
+    "sentiment",
+    "topic",
+    "needs_reply",
+    "review",
+]
+DEFAULT_CLASSIFY = 20
 
 TIMEOUT_SECONDS = 20
 MAX_RATE_LIMIT_RETRIES = 3
@@ -132,6 +146,35 @@ def map_record(c):
     }
 
 
+def classify_rows(rows, limit):
+    """Add the classification columns to every row, classifying the first limit rows."""
+    needs_review = 0
+    try:
+        for index, row in enumerate(rows):
+            row.update(sentiment="", topic="", needs_reply="", review="")
+            if index >= limit:
+                continue
+            result, reason = classify(row["body"])
+            if result is None:
+                needs_review += 1
+                row["review"] = f"needs_review: {reason}"
+                log.warning("Comment %s needs review: %s", row["id"], reason)
+            else:
+                row.update(result)
+    finally:
+        log.info(
+            "Claude tokens used: %d (input %d, output %d)",
+            sum(tokens_used.values()),
+            tokens_used["input"],
+            tokens_used["output"],
+        )
+    log.info(
+        "Classified %d comments, %d need review",
+        min(limit, len(rows)) - needs_review,
+        needs_review,
+    )
+
+
 def push(rows):
     """Replace the Comments tab's contents with a header and the mapped rows.
 
@@ -163,10 +206,33 @@ def push(rows):
     # gspread writes raw values by default, so "=..." in a comment stays text.
     worksheet.update(values, "A1")
     if old_row_count > len(values):
-        worksheet.batch_clear([f"A{len(values) + 1}:D{old_row_count}"])
+        last_cell = gspread.utils.rowcol_to_a1(old_row_count, len(HEADER))
+        worksheet.batch_clear([f"A{len(values) + 1}:{last_cell}"])
+
+
+def count(value):
+    """Parse a command-line number that must be zero or more."""
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return number
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--classify",
+        type=count,
+        default=DEFAULT_CLASSIFY,
+        metavar="N",
+        help="how many comments to classify with Claude (default: %(default)s)",
+    )
+    return parser.parse_args()
 
 
 def main():
+    args = parse_args()
+    load_dotenv(ANTHROPIC_ENV)
     logging.basicConfig(
         filename=BASE_DIR / "sync.log",
         encoding="utf-8",
@@ -179,6 +245,8 @@ def main():
         data = fetch(settings["SOURCE_URL"], settings["SOURCE_API_KEY"])
         rows = [map_record(c) for c in data["comments"]]
         log.info("Fetched %d comments", len(rows))
+        # Classify before touching the sheet, so a bad key leaves it unchanged.
+        classify_rows(rows, args.classify)
         push(rows)
     except Exception as error:
         log.exception("Sync failed")
